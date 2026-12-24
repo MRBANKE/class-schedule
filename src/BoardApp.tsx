@@ -13,6 +13,7 @@ import { getDisplayDay, weekendOptionsOf } from './data/schedule';
 import { offsetLabel } from './utils/dayOffset';
 import { getCurrentPeriodIndex } from './utils/timeSlot';
 import { MEMO_UPDATED_EVENT, getMemosRaw } from './api/client';
+import { belongsToStudent } from './utils/memoOwnership';
 import './BoardApp.css';
 
 interface AttachmentCounts {
@@ -30,18 +31,25 @@ interface MemoItemLite {
   remindAt?: string;
   images?: string[];
   attachmentCounts?: AttachmentCounts;
+  studentId?: string;
 }
 
 /**
  * 看板只用到备忘的文字与提醒时间,不需要 attachments 里的 base64/blobKey。
  * 剥掉重字段后再进 state,避免长期常亮的展示屏反复持有数 MB 字符串。
+ * 只取属于当前学生的备忘(含未认领 studentId 的旧数据)。
  */
-const readMemos = (): MemoItemLite[] => {
+const readMemos = (studentId: string): MemoItemLite[] => {
   try {
     const list = getMemosRaw();
     if (!Array.isArray(list)) return [];
     return list
-      .filter((m): m is Record<string, unknown> => !!m && typeof m === 'object')
+      .filter(
+        (m): m is Record<string, unknown> =>
+          !!m &&
+          typeof m === 'object' &&
+          belongsToStudent(m, studentId),
+      )
       .map(m => {
         // 只聚合 kind 计数,不保留 blob/dataUrl,展示屏不需要真正读取附件内容
         const counts: AttachmentCounts = {
@@ -78,6 +86,7 @@ const readMemos = (): MemoItemLite[] => {
             ? m.images.filter((v): v is string => typeof v === 'string')
             : undefined,
           attachmentCounts: hasAny ? counts : undefined,
+          studentId: typeof m.studentId === 'string' ? m.studentId : undefined,
         };
       });
   } catch {
@@ -148,7 +157,9 @@ export default function BoardApp() {
   const boardStyle = activeStudent.boardStyle ?? 'default';
 
   const [now, setNow] = useState(() => new Date());
-  const [memos, setMemos] = useState<MemoItemLite[]>(readMemos);
+  const [memos, setMemos] = useState<MemoItemLite[]>(() =>
+    readMemos(activeStudent.id),
+  );
 
   const { weather, loading: weatherLoading } = useWeather(
     activeStudent.weatherStation,
@@ -173,17 +184,18 @@ export default function BoardApp() {
     if (typeof window === 'undefined') return;
     // 内容签名不变就不 setState:readMemos 每次都返回新数组引用,
     // 否则本机保存或轮询发现别的设备改动都会让常亮的看板无条件重渲染
-    let signature = memoSignature(readMemos());
+    let signature = memoSignature(readMemos(activeStudent.id));
     const refresh = () => {
-      const next = readMemos();
+      const next = readMemos(activeStudent.id);
       const nextSignature = memoSignature(next);
       if (nextSignature === signature) return;
       signature = nextSignature;
       setMemos(next);
     };
+    refresh();
     window.addEventListener(MEMO_UPDATED_EVENT, refresh);
     return () => window.removeEventListener(MEMO_UPDATED_EVENT, refresh);
-  }, []);
+  }, [activeStudent.id]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;

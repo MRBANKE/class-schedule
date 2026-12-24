@@ -21,6 +21,7 @@ import {
   urlForKey,
 } from '../utils/attachmentStore';
 import { MEMO_UPDATED_EVENT, getMemosRaw, pushMemos } from '../api/client';
+import { belongsToStudent } from '../utils/memoOwnership';
 
 type AttachmentKind = 'image' | 'video' | 'audio' | 'doc' | 'file';
 
@@ -44,6 +45,8 @@ interface MemoItem {
   remindAt?: string;
   images?: string[];
   attachments?: MemoAttachment[];
+  /** 归属的学生 ID;缺失表示旧数据,展示时对所有学生可见,认领后写入 */
+  studentId?: string;
 }
 
 const MAX_TEXT_LEN = 80;
@@ -184,6 +187,9 @@ const reviveItem = (raw: unknown): MemoItem | null => {
     done: it.done,
     createdAt: it.createdAt,
   };
+  if (typeof it.studentId === 'string' && it.studentId) {
+    item.studentId = it.studentId;
+  }
   if (typeof it.remindAt === 'string') item.remindAt = it.remindAt;
   if (Array.isArray(it.images)) {
     const imgs = it.images.filter((v): v is string => typeof v === 'string');
@@ -228,9 +234,27 @@ const loadInitial = (): MemoItem[] => {
 /**
  * 乐观写:立即更新缓存并广播,再异步 PUT 到服务端。
  * 服务端写失败时 api/client 会回滚缓存、广播并弹窗,界面随之回到写入前的状态。
+ *
+ * 注意:服务端 PUT 是整份覆盖,而本组件的 items 已按当前学生过滤,
+ * 所以写回前要把缓存里其他学生的备忘(以及还没认领的旧数据)原样并回去,
+ * 否则一次保存就会把别的学生的备忘整批抹掉。
  */
-const persist = (items: MemoItem[]): boolean => {
-  void pushMemos(items);
+const persist = (items: MemoItem[], studentId: string): boolean => {
+  const raw = getMemosRaw();
+  // 按 id 去重:本页 items 里的条目(含刚认领的旧数据)以本页版本为准,
+  // 缓存里同 id 的旧版本不能跟着"别人的备忘"一起并回去,否则一次保存就翻倍
+  const mineIds = new Set(items.map(it => it.id));
+  const others = Array.isArray(raw)
+    ? raw.filter(
+        (m): m is Record<string, unknown> =>
+          !!m &&
+          typeof m === 'object' &&
+          typeof m.id === 'string' &&
+          !mineIds.has(m.id) &&
+          !belongsToStudent(m, studentId),
+      )
+    : [];
+  void pushMemos([...items, ...others]);
   return true;
 };
 
@@ -363,8 +387,11 @@ function AttachmentView({
   );
 }
 
-export default function MemoCard() {
+export default function MemoCard({ studentId }: { studentId: string }) {
+  // 全量备忘(含其他学生的),回写时靠它做合并,不能只 PUT 本页过滤后的列表
   const [items, setItems] = useState<MemoItem[]>(loadInitial);
+  // 首次渲染前的学生 ID,用来判断 legacy 认领是否真的改了数据
+  const initialStudentRef = useRef(studentId);
   const [input, setInput] = useState('');
   const [remindInput, setRemindInput] = useState('');
   const [pendingImages, setPendingImages] = useState<string[]>([]);
@@ -416,6 +443,17 @@ export default function MemoCard() {
     return () => window.removeEventListener(MEMO_UPDATED_EVENT, onExternal);
   }, []);
 
+  // 把没有 studentId 的旧备忘认领给当前学生:只在内存里打标记,
+  // 真正落盘要等下一次用户改动(见 persist effect 的 legacyOnly 判断)
+  useEffect(() => {
+    setItems(prev => {
+      if (!prev.some(it => it.studentId === undefined)) return prev;
+      return prev.map(it =>
+        it.studentId === undefined ? { ...it, studentId } : it,
+      );
+    });
+  }, [studentId]);
+
   useEffect(() => {
     // 当前所有"在用"的附件 key:备忘里引用的 + 还没点"添加"的待上传队列。
     // 待上传队列也要算在用,否则用户传了附件还没提交时,一次 items 变更就会把它删掉
@@ -441,7 +479,16 @@ export default function MemoCard() {
       prevUsedRef.current = used;
       return;
     }
-    persist(items);
+    // legacy 认领只是给旧备忘打上当前学生的 studentId,内容没变,
+    // 不值得为它写一次盘;等用户真正改动时再连同认领一起落盘
+    const legacyOnly =
+      items.every(it => it.studentId === studentId) &&
+      initialStudentRef.current !== studentId;
+    if (legacyOnly) {
+      prevUsedRef.current = used;
+      return;
+    }
+    persist(items, studentId);
     // 只有确实移除了附件(上一次在用、这次不在用)才跑服务端孤儿回收。
     // 勾选待办、改文字、改提醒时间这类不动附件的改动占绝大多数,没必要每次都扫一遍
     let removed = false;
@@ -453,7 +500,7 @@ export default function MemoCard() {
     }
     prevUsedRef.current = used;
     if (removed) void pruneOrphans(used);
-  }, [items]);
+  }, [items, studentId]);
 
   // 把旧的 base64 附件迁移到 IndexedDB:腾出 localStorage 空间,
   // 也让这些附件享受 Object URL 的流式播放
@@ -671,6 +718,7 @@ export default function MemoCard() {
         images: pendingImages.length > 0 ? [...pendingImages] : undefined,
         attachments:
           pendingAttachments.length > 0 ? [...pendingAttachments] : undefined,
+        studentId,
       },
       ...prev,
     ]);
@@ -678,7 +726,7 @@ export default function MemoCard() {
     setRemindInput('');
     setPendingImages([]);
     setPendingAttachments([]);
-  }, [input, remindInput, pendingImages, pendingAttachments]);
+  }, [input, remindInput, pendingImages, pendingAttachments, studentId]);
 
   const toggle = useCallback((id: string) => {
     setItems(prev => prev.map(it => (it.id === id ? { ...it, done: !it.done } : it)));
@@ -737,12 +785,11 @@ export default function MemoCard() {
   );
 
   const clearDone = useCallback(() => {
-    setItems(prev => prev.filter(it => !it.done));
-  }, []);
-
-  const total = items.length;
-  const done = items.filter(it => it.done).length;
-  const percent = total === 0 ? 0 : Math.round((done / total) * 100);
+    // 只清当前学生的已完成项,别的学生勾掉的备忘不归这里管
+    setItems(prev =>
+      prev.filter(it => !it.done || !belongsToStudent(it, studentId)),
+    );
+  }, [studentId]);
 
   // 待上传附件按类型分别计数,显示在工具按钮 icon 角标上
   const countOf = (kind: AttachmentKind) =>
@@ -753,17 +800,25 @@ export default function MemoCard() {
   const fileCount = countOf('doc') + countOf('file');
   const attachmentFull = pendingAttachments.length >= MAX_ATTACHMENTS;
 
+  // 只展示当前学生的备忘(含未认领的旧数据);items 本身保持全量,回写要靠它合并
   const sorted = useMemo(
     () =>
-      [...items].sort((a, b) => {
-        if (a.done !== b.done) return a.done ? 1 : -1;
-        const aRemind = a.remindAt ? new Date(a.remindAt).getTime() : Infinity;
-        const bRemind = b.remindAt ? new Date(b.remindAt).getTime() : Infinity;
-        if (aRemind !== bRemind) return aRemind - bRemind;
-        return b.createdAt - a.createdAt;
-      }),
-    [items],
+      items
+        .filter(it => belongsToStudent(it, studentId))
+        .sort((a, b) => {
+          if (a.done !== b.done) return a.done ? 1 : -1;
+          const aRemind = a.remindAt ? new Date(a.remindAt).getTime() : Infinity;
+          const bRemind = b.remindAt ? new Date(b.remindAt).getTime() : Infinity;
+          if (aRemind !== bRemind) return aRemind - bRemind;
+          return b.createdAt - a.createdAt;
+        }),
+    [items, studentId],
   );
+
+  // 进度统计只算当前学生的备忘,不能把别的学生也算进"已完成 x / y"
+  const total = sorted.length;
+  const done = sorted.filter(it => it.done).length;
+  const percent = total === 0 ? 0 : Math.round((done / total) * 100);
 
   return (
     <section className="memo-card">

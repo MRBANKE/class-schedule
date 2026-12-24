@@ -395,7 +395,7 @@ function App() {
               />
             </div>
           )}
-          {activeTab === 'memo' && <MemoCard />}
+          {activeTab === 'memo' && <MemoCard studentId={activeStudent.id} />}
           {activeTab === 'schedule' &&
             (isNarrow ? (
               <MobileSchedule {...scheduleProps} />
