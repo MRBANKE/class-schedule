@@ -12,6 +12,7 @@
  * 若要暴露到公网,请在前面套一层反向代理做整体鉴权。
  */
 import http from 'node:http';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createStaticHandler, sendFile } from './static.mjs';
@@ -22,6 +23,18 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const PORT = Number(process.env.PORT || 21873);
 const HOST = process.env.HOST || '0.0.0.0';
+/**
+ * 统一网关挂载前缀与 Unix Socket,由飞牛 cmd/main 注入。
+ * 不设(Docker / 本地开发)时前缀为空、不监听 socket,行为与改造前完全一致。
+ */
+const MOUNT_PREFIX = (process.env.TRIM_GATEWAY_PREFIX || '').trim().replace(/\/+$/, '');
+const GATEWAY_SOCKET = (process.env.TRIM_GATEWAY_SOCKET || '').trim();
+
+/** 请求路径是否落在网关前缀下;是则返回前缀,否则空串 */
+const mountOf = (pathname) =>
+  MOUNT_PREFIX && (pathname === MOUNT_PREFIX || pathname.startsWith(`${MOUNT_PREFIX}/`))
+    ? MOUNT_PREFIX
+    : '';
 const STATIC_DIR = path.resolve(process.env.STATIC_DIR || path.join(__dirname, '..', 'dist'));
 /** 配置里含 base64 头像/图标,备忘里含 base64 图片,上限给足 */
 const JSON_LIMIT = Number(process.env.MAX_JSON_MB || 64) * 1024 * 1024;
@@ -111,7 +124,10 @@ const asString = (v) => (typeof v === 'string' ? v : '');
 const isSameOrigin = (req) => {
   const origin = req.headers.origin;
   if (!origin) return true;
-  const host = req.headers.host;
+  // 统一网关 / 反向代理转发时 Host 头可能不是用户实际访问的域名,
+  // 先认 X-Forwarded-Host(反代与飞牛网关的常规做法),再退回 Host
+  const forwarded = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const host = forwarded || req.headers.host;
   if (!host) return false;
   try {
     return new URL(origin).host === host;
@@ -277,21 +293,27 @@ const mimeFromPath = (p) => {
 // 全程只允许字母数字和 -._/ —— 这样直接拼进 HTML 属性值不会引入引号/尖括号注入。
 const SAFE_ICON_PATH_RE = /^\/[A-Za-z0-9][\w\-./]*$/;
 
-const resolveIcon = async (search) => {
+const resolveIcon = async (search, mount = '') => {
+  // 返回的 href 要带上网关前缀,否则网关模式下浏览器会去 NAS 域名根上要图,拿不到
+  const prefixed = (icon) => (mount ? { ...icon, href: mount + icon.href } : icon);
   const id = studentIdFrom(search);
-  if (!id) return ICON_FALLBACK;
+  if (!id) return prefixed(ICON_FALLBACK);
   const raw = (await store.studentIcons()).get(id) || '';
-  if (!raw) return ICON_FALLBACK;
+  if (!raw) return prefixed(ICON_FALLBACK);
   if (/^data:/i.test(raw)) {
     // data URI 走接口,拼上配置版本做缓存击穿
     const v = store.revisions().config;
-    return { href: `/api/icon?id=${encodeURIComponent(id)}&v=${v}`, type: '', maskable: false };
+    return prefixed({
+      href: `/api/icon?id=${encodeURIComponent(id)}&v=${v}`,
+      type: '',
+      maskable: false,
+    });
   }
   if (SAFE_ICON_PATH_RE.test(raw)) {
-    return { href: raw, type: mimeFromPath(raw), maskable: false };
+    return prefixed({ href: raw, type: mimeFromPath(raw), maskable: false });
   }
   // 外链或形态可疑的路径:不冒险注入,回退默认图标
-  return ICON_FALLBACK;
+  return prefixed(ICON_FALLBACK);
 };
 
 /** 标题来自用户填的配置,进 HTML 前必须转义,否则 < & " 会把 head 拆坏 */
@@ -302,18 +324,19 @@ const escapeHtml = (s) =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
-const buildManifest = (startUrl, title, icon) => {
+const buildManifest = (startUrl, title, icon, mount = '') => {
+  const fallbackSrc = mount + ICON_FALLBACK.href;
   // 单一图标:有学生自定义头像就用头像,否则用应用入口图 entrance-icon.png。
   // 不标 maskable —— 头像(照片)被裁圆或圆角会切到脸/关键内容;entrance-icon 也是完整
   // 位图,不适合系统裁切遮罩。安卓拿到的 PWA 图标仍能正常显示,只是不做自适应遮罩。
-  const iconEntry = icon && icon.href !== ICON_FALLBACK.href
+  const iconEntry = icon && icon.href !== fallbackSrc
     ? {
         src: icon.href,
         sizes: 'any',
         ...(icon.type ? { type: icon.type } : {}),
         purpose: 'any',
       }
-    : { src: '/entrance-icon.png', sizes: 'any', type: 'image/png', purpose: 'any' };
+    : { src: fallbackSrc, sizes: 'any', type: 'image/png', purpose: 'any' };
   return JSON.stringify({
     // 安卓"添加到主屏幕"的图标名称取 short_name(没有才退回 name),
     // 两个都给成页面标题,快捷方式名称才和标题一致
@@ -321,7 +344,7 @@ const buildManifest = (startUrl, title, icon) => {
     short_name: title,
     description: '每日课表 · 天气提醒',
     start_url: startUrl,
-    scope: '/',
+    scope: mount + '/',
     display: 'standalone',
     orientation: 'any',
     background_color: '#f6f8fc',
@@ -374,20 +397,27 @@ const setAttr = (tag, name, value) =>
 const injectPageHead = async (html, { urlPath, search, req }) => {
   // /index.html 与 / 是同一个页面,统一成 / ,快捷方式地址更干净
   const base = urlPath === '/index.html' ? '/' : urlPath || '/';
-  const start = base + (search || '');
+  // urlPath 进来时已剥过网关前缀;对外暴露的地址(og、manifest start)要带回去
+  const mount = (req && req.__trimMount) || '';
+  const publicBase = mount + base;
+  const start = publicBase + (search || '');
   // encodeURIComponent 会转义 " & < > ,放进双引号属性里是安全的
-  const href = `/manifest.webmanifest?start=${encodeURIComponent(start)}`;
+  const href = `${mount}/manifest.webmanifest?start=${encodeURIComponent(start)}`;
   const rawTitle = await resolveTitle(base, search);
   const title = escapeHtml(rawTitle);
-  const icon = await resolveIcon(search);
+  const icon = await resolveIcon(search, mount);
 
   // Open Graph 用的三份值:描述、卡片配图(绝对)、当前页地址(绝对)
   const origin = req ? resolveOrigin(req) : '';
   const desc = escapeHtml(await resolveDescription(search));
   const ogImage = escapeHtml(absoluteUrl(origin, shareImageHref(icon)));
-  const ogUrl = escapeHtml(absoluteUrl(origin, base + (search || '')));
+  const ogUrl = escapeHtml(absoluteUrl(origin, publicBase + (search || '')));
+
+  // 前端所有站内路径拼接都读这个全局变量;直连模式注入空串,行为不变
+  const mountTag = `<script>window.__TRIM_MOUNT__=${JSON.stringify(mount)};</script>`;
 
   return html
+    .replace('<head>', `<head>${mountTag}`)
     .replace(MANIFEST_LINK_RE, (tag) => setAttr(tag, 'href', href))
     // 标题也在服务端写死:iOS"添加到主屏幕"的名称优先取 apple-mobile-web-app-title,
     // 靠 JS 在加载后改同样有来不及的风险,和 manifest 是一个道理
@@ -438,7 +468,10 @@ const handleApi = async (req, res, url) => {
     if (!m) {
       // 不是 data URI(站内路径 / 没设 / 没这个学生):重定向到该图标或默认图
       const dest = raw && /^\/[A-Za-z0-9][\w\-./]*$/.test(raw) ? raw : '/entrance-icon.png';
-      res.writeHead(302, { Location: dest, 'Cache-Control': 'no-store' });
+      res.writeHead(302, {
+        Location: (req.__trimMount || '') + dest,
+        'Cache-Control': 'no-store',
+      });
       res.end();
       return true;
     }
@@ -523,6 +556,8 @@ const handleApi = async (req, res, url) => {
       auth: { initialized },
       authed,
       rev: store.revisions(),
+      // 网关模式下前端拼看板直连链接要用(网关域名本身带不了应用端口)
+      port: PORT,
     });
     return true;
   }
@@ -752,6 +787,19 @@ const handleApi = async (req, res, url) => {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  // 网关前缀下的请求:剥掉前缀再进现有路由,下面所有分支不用关心前缀;
+  // 前缀本身挂在 req 上,供发 HTML / 拼对外 URL 时补回去
+  const mount = mountOf(url.pathname);
+  req.__trimMount = mount;
+  // 前缀本身没有结尾斜杠时必须先跳到带斜杠的版本:index.html 里的资源是
+  // ./assets/... 相对路径,浏览器拿"/app/xxx"(当文件)当基准会解析到上一级,
+  // 少一级前缀直接 404 白屏。飞牛桌面入口和手敲地址都是不带斜杠的。
+  if (mount && url.pathname === mount) {
+    res.writeHead(302, { Location: `${mount}/${url.search || ''}` });
+    res.end();
+    return;
+  }
+  if (mount) url.pathname = url.pathname.slice(mount.length) || '/';
   try {
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
       await handleApi(req, res, url);
@@ -765,13 +813,15 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const start = sanitizeStartUrl(url.searchParams.get('start'));
-      // start 已归一成站内绝对路径,给个占位 base 只是为了拆出 pathname / search
+      // start 已归一成站内绝对路径(网关模式下带前缀),给个占位 base 只是为了拆出 pathname / search
       const parsed = new URL(start, 'http://x');
+      const mount = mountOf(parsed.pathname);
       const [mTitle, mIcon] = await Promise.all([
-        resolveTitle(parsed.pathname, parsed.search),
-        resolveIcon(parsed.search),
+        // 标题规则按站内路径匹配,前缀要先剥掉
+        resolveTitle(parsed.pathname.slice(mount.length) || '/', parsed.search),
+        resolveIcon(parsed.search, mount),
       ]);
-      const body = Buffer.from(buildManifest(start, mTitle, mIcon));
+      const body = Buffer.from(buildManifest(start, mTitle, mIcon, mount));
       res.writeHead(200, {
         'Content-Type': 'application/manifest+json; charset=utf-8',
         'Content-Length': body.length,
@@ -813,9 +863,30 @@ server.listen(PORT, HOST, () => {
   console.log(`[server] 静态目录 ${STATIC_DIR}`);
 });
 
+// 统一网关:同一个请求处理函数再挂一个 Unix Socket,fnOS 网关把
+// /app/class-schedule/* 转发到这里。本地 / Docker 不设 TRIM_GATEWAY_SOCKET 就跳过。
+let gatewayServer = null;
+if (GATEWAY_SOCKET) {
+  try {
+    fs.unlinkSync(GATEWAY_SOCKET); // 清掉上次退出残留的 socket 文件
+  } catch {
+    /* 不存在或不是 socket 文件,忽略 */
+  }
+  gatewayServer = http.createServer((req, res) => server.emit('request', req, res));
+  gatewayServer.listen(GATEWAY_SOCKET, () => {
+    console.log(`[server] 网关 socket 已监听 ${GATEWAY_SOCKET}`);
+  });
+}
+
 const shutdown = (signal) => {
   console.log(`[server] 收到 ${signal},正在退出`);
   server.close(() => process.exit(0));
+  if (gatewayServer) gatewayServer.close();
+  try {
+    if (GATEWAY_SOCKET) fs.unlinkSync(GATEWAY_SOCKET);
+  } catch {
+    /* 已清理或未创建,忽略 */
+  }
   // 有长连接(看板)时 close 不会立刻回调,兜一个硬超时
   setTimeout(() => process.exit(0), 5_000).unref();
 };

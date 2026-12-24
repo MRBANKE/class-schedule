@@ -47,7 +47,9 @@
         function sync() {
           try {
             var href =
-              '/manifest.webmanifest?start=' + encodeURIComponent(currentPath());
+              (window.__TRIM_MOUNT__ || '') +
+              '/manifest.webmanifest?start=' +
+              encodeURIComponent(currentPath());
             var old = document.querySelector('link[rel="manifest"]');
             // 已经是目标值就别动:避免每次路由变化都白白重取一遍 manifest
             if (old && old.getAttribute('href') === href) return;

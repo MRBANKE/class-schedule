@@ -7,6 +7,8 @@
  * 跨设备/跨标签的同步交给 startRevisionPolling() 定期比较 /api/rev 的 mtime,变了就重新拉取并广播。
  */
 
+import { withMount } from './mount';
+
 export const CONFIG_UPDATED_EVENT = 'kb:config-updated';
 export const MEMO_UPDATED_EVENT = 'kb:memo-updated';
 
@@ -24,13 +26,17 @@ let configCache: unknown = null;
 let memosCache: unknown = null;
 let authState: AuthState = { initialized: false, authed: false };
 let revCache: Revisions = { config: 0, memos: 0 };
+/** 应用监听的服务端口,由 /api/state 告知;网关模式下拼直连链接(看板)用 */
+let servicePort = 0;
+
+export const getServicePort = (): number => servicePort;
 
 const dispatch = (name: string): void => {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(name));
 };
 
 const fetchJson = async (path: string, init?: RequestInit): Promise<any> => {
-  const res = await fetch(path, { credentials: 'same-origin', ...init });
+  const res = await fetch(withMount(path), { credentials: 'same-origin', ...init });
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
@@ -68,6 +74,7 @@ export async function bootstrap(): Promise<{ ok: boolean; error?: string }> {
       config: Number(data?.rev?.config) || 0,
       memos: Number(data?.rev?.memos) || 0,
     };
+    servicePort = Number(data?.port) || 0;
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '未知错误' };
@@ -141,7 +148,7 @@ export async function pushMemos(memos: unknown): Promise<boolean> {
 /* ------------------------------ 附件 ------------------------------ */
 
 export const attachmentUrl = (key: string): string =>
-  `/api/attachments/${encodeURIComponent(key)}`;
+  withMount(`/api/attachments/${encodeURIComponent(key)}`);
 
 export async function uploadAttachment(
   key: string,
@@ -170,6 +177,8 @@ export async function uploadAvatar(blob: Blob): Promise<string> {
     body: blob,
   });
   if (!data || typeof data.url !== 'string') throw new Error('上传头像失败');
+  // 原样返回:这个值会写进配置持久化,必须存站内原始路径,
+  // 网关前缀只在渲染时由 withMount 补,否则直连端口模式下图标会失效
   return data.url;
 }
 

@@ -984,6 +984,18 @@ const AudioWave: FC<IconProps> = p =>
     </>,
   );
 
+/** 麦克风(在线录音) */
+const Mic: FC<IconProps> = p =>
+  wrap(
+    p,
+    <>
+      <path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z" />
+      <path d="M18.5 11a6.5 6.5 0 0 1-13 0" />
+      <path d="M12 17.5V21" />
+      <path d="M8.5 21h7" />
+    </>,
+  );
+
 /** 通用文件(回形针) */
 const Paperclip: FC<IconProps> = p =>
   wrap(
@@ -1104,6 +1116,7 @@ export const ICONS = {
   upload: Upload,
   logout: Logout,
   audiowave: AudioWave,
+  mic: Mic,
   paperclip: Paperclip,
   play: Play,
   pause: Pause,

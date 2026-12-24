@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { SubjectItem } from '../config/types';
+import { withMount } from '../api/mount';
 import { ICONS, SvgIcon } from '../icons';
 import type { IconName } from '../icons';
 import AvatarCropModal from './AvatarCropModal';
@@ -158,7 +159,7 @@ export default function SubjectEditor({
               <span className="admin-modal-preview-icon">
                 {draft.iconImage ? (
                   <img
-                    src={draft.iconImage}
+                    src={withMount(draft.iconImage)}
                     alt=""
                     className="admin-modal-preview-icon-img"
                   />
@@ -263,7 +264,7 @@ export default function SubjectEditor({
                   style={{ background: draft.color }}
                 >
                   {draft.iconImage ? (
-                    <img src={draft.iconImage} alt="自定义图标" />
+                    <img src={withMount(draft.iconImage)} alt="自定义图标" />
                   ) : (
                     <SvgIcon name="camera" size={22} />
                   )}

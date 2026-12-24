@@ -7,6 +7,7 @@
  * 否则下次打开一个"服务端本来就没数据"的全新学生链接也会误当成"要迁移"。
  */
 import { getConfigRaw, getMemosRaw, pushConfig, pushMemos } from './client';
+import { withMount } from './mount';
 
 const MIGRATED_FLAG = 'migrated-to-server-v1';
 const LEGACY_CONFIG_KEY = 'config-v1';
@@ -106,7 +107,7 @@ const readLegacyBlobs = async (): Promise<Map<string, Blob>> => {
 const uploadLegacyAttachment = async (key: string, blob: Blob): Promise<void> => {
   const mime = blob.type || 'application/octet-stream';
   const qs = new URLSearchParams({ key, name: key, mime });
-  const res = await fetch(`/api/attachments?${qs.toString()}`, {
+  const res = await fetch(withMount(`/api/attachments?${qs.toString()}`), {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': mime },

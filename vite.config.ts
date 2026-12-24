@@ -3,6 +3,9 @@ import { defineConfig } from 'vite';
 
 export default defineConfig(() => ({
   plugins: [react()],
+  // 相对 base:产物挂在 /app/class-schedule/ 这类网关前缀下时,资源路径要跟着页面走;
+  // 直连端口 / 根路径部署时相对路径同样成立,一份产物两种访问方式通用
+  base: './',
   build: {
     rollupOptions: {
       output: {

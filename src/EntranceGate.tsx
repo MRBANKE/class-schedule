@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { SvgIcon } from './icons';
+import { withMount } from './api/mount';
 import type { IconName } from './icons';
 import { isAdminPath, isBoardPath } from './routes';
 import './EntranceGate.css';
@@ -56,8 +57,8 @@ export default function EntranceGate({ initialId = '', errorText = '' }: Props =
       }
       el.setAttribute('href', href);
     };
-    setLink('icon', ENTRANCE_ICON);
-    setLink('apple-touch-icon', ENTRANCE_ICON);
+    setLink('icon', withMount(ENTRANCE_ICON));
+    setLink('apple-touch-icon', withMount(ENTRANCE_ICON));
   }, []);
 
   const handleEnter = (e: React.FormEvent) => {
@@ -76,7 +77,7 @@ export default function EntranceGate({ initialId = '', errorText = '' }: Props =
       // 但看板和家长后台是独立路径,在 /board、/admin(/分区) 上补完 ID 后要留在原处,
       // 不能被打回学生主页 —— 保留完整 pathname,深链的分区也就一起留住了
       const onSubRoute = isBoardPath() || isAdminPath();
-      const path = onSubRoute ? window.location.pathname : '/';
+      const path = onSubRoute ? window.location.pathname : withMount('/');
       const hash = onSubRoute ? '' : window.location.hash || '#today';
       const base = `${window.location.origin}${path}`;
       window.location.href = `${base}?id=${encodeURIComponent(raw)}${hash}`;
@@ -101,7 +102,7 @@ export default function EntranceGate({ initialId = '', errorText = '' }: Props =
       <form className="entrance-card" onSubmit={handleEnter}>
         <div className="entrance-ribbon" aria-hidden />
         <div className="entrance-icon">
-          <img src={ENTRANCE_ICON} alt="课程表" />
+          <img src={withMount(ENTRANCE_ICON)} alt="课程表" />
         </div>
         <div className="entrance-title">
           <h1>课程表 · 家校助手</h1>

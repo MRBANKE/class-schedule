@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useConfig } from '../hooks/useConfig';
 import { SvgIcon } from '../icons';
+import { stripMount, withMount } from '../api/mount';
 import type { AppConfig, Student } from '../config/types';
 import { DEFAULT_STUDENT } from '../config/defaults';
 import { exportConfig, importConfigFromJson } from '../config/storage';
@@ -47,7 +48,7 @@ const basePath = (superMode: boolean): string =>
 const readSection = (superMode: boolean, allowed: SectionKey[]): SectionKey => {
   if (typeof window === 'undefined') return DEFAULT_SECTION;
   const re = superMode ? SUPERADMIN_PATH_RE : ADMIN_PATH_RE;
-  const raw = (re.exec(window.location.pathname)?.[1] ?? '').trim();
+  const raw = (re.exec(stripMount(window.location.pathname))?.[1] ?? '').trim();
   return (allowed.find(k => k === raw) as SectionKey | undefined) ?? DEFAULT_SECTION;
 };
 
@@ -142,7 +143,7 @@ export default function AdminApp({ onLogout }: AdminAppProps = {}) {
         config.students[0]
       : activeStudent ?? config.students[0];
     if (!student) return;
-    const pwaIcon = student.logoImage || '/avatars/avatar-01.jpg';
+    const pwaIcon = withMount(student.logoImage || '/avatars/avatar-01.jpg');
     const setLink = (rel: string, href: string) => {
       let el = document.querySelector(
         `link[rel="${rel}"]`,
@@ -173,7 +174,7 @@ export default function AdminApp({ onLogout }: AdminAppProps = {}) {
     // 改写成 /admin/basic;这也让"添加到主屏幕"存下来的是最短的那个地址。
     // 切到别的分区才追加后缀,深链 /admin/curriculum 照旧可直接访问、可收藏
     const suffix = validSection === DEFAULT_SECTION ? '' : `/${validSection}`;
-    const wanted = `${basePath(superMode)}${suffix}${window.location.search}`;
+    const wanted = withMount(`${basePath(superMode)}${suffix}${window.location.search}`);
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     if (current !== wanted) {
       window.history.replaceState(null, '', wanted);
@@ -306,7 +307,7 @@ export default function AdminApp({ onLogout }: AdminAppProps = {}) {
       <div className="admin-onboarding-wrap">
         <div className="admin-onboarding">
           <div className="admin-onboarding-icon">
-            <img src="/entrance-icon.png" alt="" className="admin-onboarding-icon-img" />
+            <img src={withMount('/entrance-icon.png')} alt="" className="admin-onboarding-icon-img" />
           </div>
           <h1 className="admin-onboarding-title">欢迎!先创建一个学生</h1>
           <button
@@ -343,7 +344,7 @@ export default function AdminApp({ onLogout }: AdminAppProps = {}) {
           <span className="admin-hero-icon app-title-icon">
             {editingStudent.logoImage ? (
               <img
-                src={editingStudent.logoImage}
+                src={withMount(editingStudent.logoImage)}
                 alt=""
                 className="app-title-logo-img"
               />

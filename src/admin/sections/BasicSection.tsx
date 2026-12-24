@@ -9,7 +9,8 @@ import {
   type NmcCity,
 } from '../../utils/weather';
 import AvatarCropModal from '../AvatarCropModal';
-import { uploadAvatar } from '../../api/client';
+import { getServicePort, uploadAvatar } from '../../api/client';
+import { MOUNT, withMount } from '../../api/mount';
 
 const AVATAR_PRESETS: string[] = Array.from({ length: 25 }, (_, i) =>
   `/avatars/avatar-${String(i + 1).padStart(2, '0')}.jpg`,
@@ -99,8 +100,13 @@ const SLUG_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
 const buildBoardUrl = (studentId: string): string => {
   if (typeof window === 'undefined') return '';
-  // 用 origin 拼绝对路径:超管页自身 pathname 是 /superadmin/xxx,拼相对地址会出错
-  return `${window.location.origin}/board?id=${encodeURIComponent(studentId)}`;
+  // 用 origin 拼绝对路径:超管页自身 pathname 是 /superadmin/xxx,拼相对地址会出错。
+  // 网关模式下 origin 是 NAS 域名,拼出的链接会先要 fnOS 登录态,常亮看板用不了;
+  // 这时改用服务端告知的应用端口拼直连地址。直连模式 origin 自带端口,行为不变。
+  const port = getServicePort();
+  const origin =
+    MOUNT && port ? `http://${window.location.hostname}:${port}` : window.location.origin;
+  return `${origin}/board?id=${encodeURIComponent(studentId)}`;
 };
 
 export default function BasicSection({
@@ -282,7 +288,7 @@ export default function BasicSection({
             title="点击更换头像"
           >
             {student.logoImage ? (
-              <img src={student.logoImage} alt="" />
+              <img src={withMount(student.logoImage)} alt="" />
             ) : (
               <SvgIcon name={student.logoIcon} size={30} />
             )}
@@ -390,7 +396,7 @@ export default function BasicSection({
             {/* 用 student.id 而不是 slugDraft:后者可能是未提交的中间值,打开会拿不到学生 */}
             <a
               className="admin-btn admin-btn-mini admin-btn-grape admin-slug-open"
-              href={`/?id=${encodeURIComponent(student.id)}#today`}
+              href={withMount(`/?id=${encodeURIComponent(student.id)}#today`)}
               target="_blank"
               rel="noreferrer"
               title={`打开学生「${student.id}」的课表页面`}

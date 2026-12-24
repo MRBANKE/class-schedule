@@ -1,4 +1,5 @@
 import type { MouseEvent } from 'react';
+import { stripMount, withMount } from './api/mount';
 
 /**
  * 全站路由约定,集中在这里。
@@ -28,17 +29,19 @@ export const ADMIN_PATH_RE = /^\/admin(?:\/(.*))?$/;
 export const SUPERADMIN_PATH_RE = /^\/superadmin(?:\/(.*))?$/;
 export const BOARD_PATH_RE = /^\/board(?:\/.*)?$/;
 
+// 统一网关下页面跑在 /app/xxx 前缀里,location.pathname 带着前缀;
+// 路由正则只认站内路径,所以进正则前一律先剥掉前缀
 const currentPath = (): string =>
-  typeof window === 'undefined' ? '' : window.location.pathname;
+  typeof window === 'undefined' ? '' : stripMount(window.location.pathname);
 
 export const isAdminPath = (pathname: string = currentPath()): boolean =>
-  ADMIN_PATH_RE.test(pathname);
+  ADMIN_PATH_RE.test(stripMount(pathname));
 
 export const isSuperPath = (pathname: string = currentPath()): boolean =>
-  SUPERADMIN_PATH_RE.test(pathname);
+  SUPERADMIN_PATH_RE.test(stripMount(pathname));
 
 export const isBoardPath = (pathname: string = currentPath()): boolean =>
-  BOARD_PATH_RE.test(pathname);
+  BOARD_PATH_RE.test(stripMount(pathname));
 
 /** 当前 ?query。跨路由跳转必须原样带上 —— ?id= 决定看的是哪个学生 */
 export const currentSearch = (): string =>
@@ -55,7 +58,7 @@ export const currentSearch = (): string =>
  */
 export const navigate = (url: string): void => {
   if (typeof window === 'undefined') return;
-  window.history.pushState(null, '', url);
+  window.history.pushState(null, '', withMount(url));
   window.dispatchEvent(new PopStateEvent('popstate'));
 };
 
@@ -70,7 +73,8 @@ export const navigate = (url: string): void => {
 export const linkProps = (
   url: string,
 ): { href: string; onClick: (e: MouseEvent<HTMLAnchorElement>) => void } => ({
-  href: url,
+  // href 也要带前缀:中键 / Ctrl+点击 / 右键"复制链接地址"拿到的才是能用的地址
+  href: withMount(url),
   onClick: e => {
     if (
       e.defaultPrevented ||
@@ -83,7 +87,7 @@ export const linkProps = (
       return;
     }
     const cur = window.location;
-    const target = new URL(url, cur.href);
+    const target = new URL(withMount(url), cur.href);
     const samePage =
       target.pathname === cur.pathname && target.search === cur.search;
     // 同页换 hash:放手,让浏览器触发 hashchange

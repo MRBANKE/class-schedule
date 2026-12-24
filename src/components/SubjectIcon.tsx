@@ -1,5 +1,6 @@
 import type { SubjectItem } from '../config/types';
 import { SvgIcon } from '../icons';
+import { withMount } from '../api/mount';
 
 interface Props {
   subject: Pick<SubjectItem, 'icon' | 'iconImage' | 'hideIcon'>;
@@ -13,7 +14,7 @@ export default function SubjectIcon({ subject, size, imgRadius = 6 }: Props) {
   if (subject.iconImage) {
     return (
       <img
-        src={subject.iconImage}
+        src={withMount(subject.iconImage)}
         alt=""
         width={size}
         height={size}

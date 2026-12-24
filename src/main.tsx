@@ -12,6 +12,7 @@ import '@fontsource/jetbrains-mono/500.css';
 import '@fontsource/jetbrains-mono/600.css';
 import '@fontsource/jetbrains-mono/700.css';
 import './index.css';
+import { withMount } from './api/mount';
 import App from './App.tsx';
 import EntranceGate from './EntranceGate.tsx';
 // 学生/家长主页(App)与入口页最常访问,保持同步引入直接进首屏;
@@ -20,6 +21,7 @@ import EntranceGate from './EntranceGate.tsx';
 const AdminApp = lazy(() => import('./admin/AdminApp.tsx'));
 const BoardApp = lazy(() => import('./BoardApp.tsx'));
 const SuperadminAuth = lazy(() => import('./admin/SuperadminAuth.tsx'));
+import { getLastStudentId, rememberStudentId } from './studentMemory.ts';
 import { hasCredentials, loadSession, logout } from './admin/authStorage.ts';
 import { CONFIG_UPDATED_EVENT, loadConfig } from './config/storage.ts';
 import { bootstrap, startRevisionPolling } from './api/client.ts';
@@ -61,7 +63,7 @@ if (typeof window !== 'undefined') {
     const section = (legacy[2] ?? '').trim();
     // 看板没有分区;admin / superadmin 的分区原样带过去,由 AdminApp 校验并归一化
     const target = legacy[1] === 'board' || !section ? base : `${base}/${section}`;
-    window.history.replaceState(null, '', target + window.location.search);
+    window.history.replaceState(null, '', withMount(target) + window.location.search);
   }
 }
 
@@ -137,6 +139,13 @@ function Root() {
     window.addEventListener(CONFIG_UPDATED_EVENT, refresh);
     return () => window.removeEventListener(CONFIG_UPDATED_EVENT, refresh);
   }, []);
+
+  useEffect(() => {
+    // 按设备常驻:进到学生页(或该学生后台)就记下,下次打开根路径直接进
+    if (mode === 'app' || mode === 'admin') {
+      if (rawId && studentIds.includes(rawId)) rememberStudentId(rawId);
+    }
+  }, [mode, rawId, studentIds]);
 
   const handleAuthed = () => {
     setInitialized(hasCredentials());
@@ -235,6 +244,24 @@ const start = async () => {
     root.render(<Splash text="正在把本机旧数据迁移到服务器…" />);
     await migrateLegacyData();
   }
+  // 按设备常驻:不带 ?id= 打开根路径(桌面图标、手敲地址)时,若本机之前看过
+  // 某个仍存在的学生,直接把参数补上。replaceState 在首次渲染之前,Root 初始的
+  // readStudentId() 就能读到,不用整页刷新
+  if (
+    !hasStudentParam() &&
+    !isBoardPath() &&
+    !isAdminPath() &&
+    !isSuperPath()
+  ) {
+    const last = getLastStudentId();
+    if (last && loadConfig().students.some(s => s.id === last)) {
+      window.history.replaceState(
+        null,
+        '',
+        `${withMount('/')}?id=${encodeURIComponent(last)}${window.location.hash || '#today'}`,
+      );
+    }
+  }
   applyInitialTitle();
   startRevisionPolling();
   root.render(
@@ -251,8 +278,10 @@ void start();
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
-      /* PWA offline cache is optional */
-    });
+    navigator.serviceWorker
+      .register(withMount('/sw.js'), { scope: withMount('/') })
+      .catch(() => {
+        /* PWA offline cache is optional */
+      });
   });
 }

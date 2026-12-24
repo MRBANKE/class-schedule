@@ -13,7 +13,6 @@ import MemoVideoPlayer from './MemoVideoPlayer';
 import MemoAudioPlayer from './MemoAudioPlayer';
 import { compressImage, compressImageAttachment } from '../utils/image';
 import {
-  deleteBlob,
   downloadUrlForKey,
   isSupported,
   pruneOrphans,
@@ -85,6 +84,47 @@ const KIND_ICONS: Record<AttachmentKind, string> = {
 
 const VIDEO_ACCEPT = 'video/*';
 const AUDIO_ACCEPT = 'audio/*';
+
+/** 单条录音时长上限:防忘关录音;opus 码率约 1MB/分钟,远碰不到服务端 512MB 上限 */
+const MAX_RECORD_SECONDS = 10 * 60;
+
+/**
+ * 录音是否可用。浏览器只允许在安全上下文(https / localhost)里访问麦克风,
+ * 局域网 http 直连时恒为 false —— 此时干脆不渲染录音按钮,避免点了没反应。
+ */
+const recorderSupported = (): boolean =>
+  typeof window !== 'undefined' &&
+  window.isSecureContext === true &&
+  typeof navigator !== 'undefined' &&
+  !!navigator.mediaDevices &&
+  typeof window.MediaRecorder !== 'undefined';
+
+/** 首选录音格式:Chrome / 安卓出 webm(opus),iPhone Safari 出 mp4(aac),现有音频播放器都能放 */
+const RECORDER_MIME_CANDIDATES: Array<[string, string]> = [
+  ['audio/webm;codecs=opus', 'webm'],
+  ['audio/webm', 'webm'],
+  ['audio/mp4;codecs=mp4a.40.2', 'm4a'],
+  ['audio/mp4', 'm4a'],
+];
+
+const pickRecorderMime = (): { mime: string; ext: string } | undefined => {
+  if (typeof window.MediaRecorder?.isTypeSupported !== 'function') {
+    return undefined;
+  }
+  const hit = RECORDER_MIME_CANDIDATES.find(([m]) =>
+    window.MediaRecorder.isTypeSupported(m),
+  );
+  return hit ? { mime: hit[0], ext: hit[1] } : undefined;
+};
+
+const extFromMime = (mime: string): string =>
+  mime.includes('mp4') ? 'm4a' : mime.includes('webm') ? 'webm' : 'audio';
+
+const fmtRecTime = (s: number): string => {
+  const m = Math.floor(s / 60);
+  const sec = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+};
 
 /** 常见文档扩展名:部分系统给出的 mime 为空,需要用扩展名兜底判断 */
 const DOC_EXTENSIONS = new Set([
@@ -394,10 +434,6 @@ export default function MemoCard({ studentId }: { studentId: string }) {
   const initialStudentRef = useRef(studentId);
   const [input, setInput] = useState('');
   const [remindInput, setRemindInput] = useState('');
-  const [pendingImages, setPendingImages] = useState<string[]>([]);
-  const [pendingAttachments, setPendingAttachments] = useState<
-    MemoAttachment[]
-  >([]);
   const [uploading, setUploading] = useState(false);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
   // 图片预览:支持图集(item.images 数组内左右切换) —— list 为 1 张时表示单张预览
@@ -413,16 +449,57 @@ export default function MemoCard({ studentId }: { studentId: string }) {
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
   }, [editing?.text]);
-  // 上传回调的依赖为空数组,用 ref 读取最新数量,避免 stale closure 算错剩余槽位
-  const pendingImagesRef = useRef<string[]>(pendingImages);
-  pendingImagesRef.current = pendingImages;
-  const pendingAttachmentsRef = useRef<MemoAttachment[]>(pendingAttachments);
-  pendingAttachmentsRef.current = pendingAttachments;
-
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const anyFileInputRef = useRef<HTMLInputElement>(null);
+
+  // 自动保存:不再有"暂存队列 + 添加按钮",内容满足触发条件即存为一条备忘。
+  // extra 是调用时已就绪的媒体(图片/附件);remindOverride 供时间选择器确认时用,
+  // 那一刻 remindInput 状态还没更新
+  const flushComposer = useCallback(
+    (extra?: {
+      images?: string[];
+      attachments?: MemoAttachment[];
+      remindOverride?: string;
+    }) => {
+      const text = input.trim();
+      const images = extra?.images ?? [];
+      const attachments = extra?.attachments ?? [];
+      const remind = extra?.remindOverride ?? remindInput;
+      // 一条备忘必须有实际内容(文字 / 图片 / 附件);只设了提醒时间不成条,
+      // 留在输入区合并进下一条有内容的备忘
+      if (!text && images.length === 0 && attachments.length === 0) return;
+      setItems(prev => [
+        {
+          id: genId(),
+          text: text.slice(0, MAX_TEXT_LEN),
+          done: false,
+          createdAt: Date.now(),
+          remindAt: remind || undefined,
+          images: images.length > 0 ? [...images] : undefined,
+          attachments: attachments.length > 0 ? [...attachments] : undefined,
+          studentId,
+        },
+        ...prev,
+      ]);
+      setInput('');
+      setRemindInput('');
+    },
+    [input, remindInput, studentId],
+  );
+  // 录音停止 / 文件选择在旧的渲染里创建,是长生命周期回调,统一经 ref 读最新实现
+  const flushRef = useRef(flushComposer);
+  flushRef.current = flushComposer;
+
+  // 点时间选择器会让 textarea 失焦触发 blur,但用户意图是"设完时间一起存",
+  // pointerdown 先打此标记,blur 跳过这次自动保存,确认时文字+提醒合并成一条备忘
+  const skipBlurFlushRef = useRef(false);
+
+  const handleRemindChange = (v: string) => {
+    setRemindInput(v);
+    if (v && input.trim()) flushComposer({ remindOverride: v });
+  };
 
   const firstRenderRef = useRef(true);
   // 标记"这批 items 来自服务端"(别的设备改了备忘,轮询同步过来),
@@ -455,16 +532,13 @@ export default function MemoCard({ studentId }: { studentId: string }) {
   }, [studentId]);
 
   useEffect(() => {
-    // 当前所有"在用"的附件 key:备忘里引用的 + 还没点"添加"的待上传队列。
-    // 待上传队列也要算在用,否则用户传了附件还没提交时,一次 items 变更就会把它删掉
+    // 当前所有"在用"的附件 key:备忘里引用的。自动保存后没有"已传未提交"的队列,
+    // 附件落盘与写入 items 在同一批状态更新里完成,不存在被误 prune 的窗口
     const used = new Set<string>();
     for (const it of items) {
       for (const att of it.attachments ?? []) {
         if (att.blobKey) used.add(att.blobKey);
       }
-    }
-    for (const att of pendingAttachmentsRef.current) {
-      if (att.blobKey) used.add(att.blobKey);
     }
 
     // 挂载首帧不回写:此时 items 只是读取结果,若读取有任何降级,
@@ -570,18 +644,13 @@ export default function MemoCard({ studentId }: { studentId: string }) {
     };
   }, [preview, previewVideo]);
 
+  // 图片一次选择直接存为一条备忘:先压缩再落盘,超出 MAX_IMAGES 的部分提示后跳过
   const handleUploadFiles = useCallback(
     async (files: FileList | null) => {
       if (!files || files.length === 0) return;
-      // 先按剩余槽位截断,避免读完才发现放不下(slice 保留的是旧项,新文件会被静默丢弃)
-      const room = MAX_IMAGES - pendingImagesRef.current.length;
-      if (room <= 0) {
-        window.alert(`最多只能添加 ${MAX_IMAGES} 张图片`);
-        return;
-      }
       const all = Array.from(files);
-      const picked = all.slice(0, room);
-      const skipped: string[] = all.slice(room).map(f => f.name);
+      const picked = all.slice(0, MAX_IMAGES);
+      const skipped: string[] = all.slice(MAX_IMAGES).map(f => f.name);
 
       setUploading(true);
       try {
@@ -606,7 +675,7 @@ export default function MemoCard({ studentId }: { studentId: string }) {
           }
         }
         if (nextImages.length > 0) {
-          setPendingImages(prev => [...prev, ...nextImages]);
+          flushRef.current({ images: nextImages });
         }
         if (skipped.length > 0) {
           window.alert(`以下文件未添加:\n${skipped.join('\n')}`);
@@ -618,21 +687,13 @@ export default function MemoCard({ studentId }: { studentId: string }) {
     [],
   );
 
-  const removePendingImage = (idx: number) => {
-    setPendingImages(prev => prev.filter((_, i) => i !== idx));
-  };
-
+  // 附件一次选择直接存为一条备忘;「文件」入口不传 forceKind,类型自动识别
   const handleUploadAttachments = useCallback(
     async (files: FileList | null, forceKind?: AttachmentKind) => {
       if (!files || files.length === 0) return;
-      const room = MAX_ATTACHMENTS - pendingAttachmentsRef.current.length;
-      if (room <= 0) {
-        window.alert(`最多只能添加 ${MAX_ATTACHMENTS} 个附件`);
-        return;
-      }
       const all = Array.from(files);
-      const picked = all.slice(0, room);
-      const skipped: string[] = all.slice(room).map(f => f.name);
+      const picked = all.slice(0, MAX_ATTACHMENTS);
+      const skipped: string[] = all.slice(MAX_ATTACHMENTS).map(f => f.name);
 
       setUploadingAttachment(true);
       try {
@@ -679,7 +740,7 @@ export default function MemoCard({ studentId }: { studentId: string }) {
           }
         }
         if (next.length > 0) {
-          setPendingAttachments(prev => [...prev, ...next]);
+          flushRef.current({ attachments: next });
         }
         if (skipped.length > 0) {
           window.alert(`以下文件未添加:\n${skipped.join('\n')}`);
@@ -691,42 +752,211 @@ export default function MemoCard({ studentId }: { studentId: string }) {
     [],
   );
 
-  const removePendingAttachment = (id: string) => {
-    setPendingAttachments(prev => {
-      // 顺手删掉已写入的本体,不必等下一次 pruneOrphans
-      const target = prev.find(a => a.id === id);
-      if (target?.blobKey) void deleteBlob(target.blobKey);
-      return prev.filter(a => a.id !== id);
-    });
+  /* ---------- 在线录音 ---------- */
+
+  const [recSupported] = useState(recorderSupported);
+  const [recState, setRecState] = useState<
+    'idle' | 'requesting' | 'recording' | 'saving'
+  >('idle');
+  const [recSeconds, setRecSeconds] = useState(0);
+  const recRecorderRef = useRef<MediaRecorder | null>(null);
+  const recStreamRef = useRef<MediaStream | null>(null);
+  const recChunksRef = useRef<Blob[]>([]);
+  const recTimerRef = useRef<number | null>(null);
+  const recAutoStopRef = useRef<number | null>(null);
+  // 取消时置 true:onstop 里丢弃分片,不落盘
+  const recDiscardRef = useRef(false);
+  const recMimeRef = useRef('');
+  const recExtRef = useRef('audio');
+  // 世代号:取消 / 卸载后让进行中的 startRecording 作废,
+  // 否则麦克风授权回调晚回来会把录音"复活"
+  const recGenRef = useRef(0);
+
+  // 离开备忘页时直接停掉并丢弃:录到一半人已经走了,保存下来也看不到结果
+  useEffect(
+    () => () => {
+      recGenRef.current += 1;
+      if (recTimerRef.current !== null) {
+        window.clearInterval(recTimerRef.current);
+      }
+      if (recAutoStopRef.current !== null) {
+        window.clearTimeout(recAutoStopRef.current);
+      }
+      recStreamRef.current?.getTracks().forEach(t => t.stop());
+      const rec = recRecorderRef.current;
+      if (rec && rec.state !== 'inactive') {
+        recDiscardRef.current = true;
+        try {
+          rec.stop();
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    [],
+  );
+
+  const clearRecTimers = () => {
+    if (recTimerRef.current !== null) {
+      window.clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    if (recAutoStopRef.current !== null) {
+      window.clearTimeout(recAutoStopRef.current);
+      recAutoStopRef.current = null;
+    }
   };
 
-  const addItem = useCallback(() => {
-    const text = input.trim();
-    if (
-      !text &&
-      pendingImages.length === 0 &&
-      pendingAttachments.length === 0
-    )
+  const finishRecording = async () => {
+    clearRecTimers();
+    recStreamRef.current?.getTracks().forEach(t => t.stop());
+    recStreamRef.current = null;
+    recRecorderRef.current = null;
+    const discard = recDiscardRef.current;
+    const chunks = recChunksRef.current;
+    recChunksRef.current = [];
+    recDiscardRef.current = false;
+    if (discard) {
+      setRecState('idle');
+      setRecSeconds(0);
       return;
-    setItems(prev => [
-      {
-        id: genId(),
-        text: text.slice(0, MAX_TEXT_LEN),
-        done: false,
-        createdAt: Date.now(),
-        remindAt: remindInput || undefined,
-        images: pendingImages.length > 0 ? [...pendingImages] : undefined,
-        attachments:
-          pendingAttachments.length > 0 ? [...pendingAttachments] : undefined,
-        studentId,
-      },
-      ...prev,
-    ]);
-    setInput('');
-    setRemindInput('');
-    setPendingImages([]);
-    setPendingAttachments([]);
-  }, [input, remindInput, pendingImages, pendingAttachments, studentId]);
+    }
+    const blob = new Blob(chunks, {
+      type: recMimeRef.current || chunks[0]?.type || '',
+    });
+    if (!blob.type.startsWith('audio/') || blob.size === 0) {
+      window.alert('没有录到声音,请再试一次');
+      setRecState('idle');
+      setRecSeconds(0);
+      return;
+    }
+    setRecState('saving');
+    try {
+      const d = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const name = `录音 ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}.${pad(d.getMinutes())}.${pad(d.getSeconds())}.${recExtRef.current}`;
+      // 录音直接落盘并存为一条备忘,不再经过"待上传队列"
+      const blobKey = `${genId()}-${name}`;
+      await putBlob(blobKey, blob);
+      flushRef.current({
+        attachments: [
+          {
+            id: genId(),
+            kind: 'audio',
+            name,
+            mime: blob.type,
+            size: blob.size,
+            blobKey,
+          },
+        ],
+      });
+    } catch (e) {
+      window.alert(
+        `录音保存失败:${e instanceof Error ? e.message : '未知错误'}`,
+      );
+    } finally {
+      setRecState('idle');
+      setRecSeconds(0);
+    }
+  };
+
+  const stopRecording = (discard: boolean) => {
+    recDiscardRef.current = discard;
+    const rec = recRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.stop();
+      return;
+    }
+    // 还没在录(等待授权 / 已结束):抬世代号作废在途的 startRecording 并复位
+    recGenRef.current += 1;
+    recStreamRef.current?.getTracks().forEach(t => t.stop());
+    recStreamRef.current = null;
+    recChunksRef.current = [];
+    clearRecTimers();
+    setRecState('idle');
+    setRecSeconds(0);
+  };
+
+  const startRecording = async () => {
+    if (recState !== 'idle') return;
+    const gen = ++recGenRef.current;
+    setRecState('requesting');
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      if (gen !== recGenRef.current) return;
+      setRecState('idle');
+      const name = e instanceof DOMException ? e.name : '';
+      window.alert(
+        name === 'NotAllowedError' || name === 'SecurityError'
+          ? '没有获得麦克风权限,请在浏览器的网站设置里允许麦克风后再录'
+          : name === 'NotFoundError' || name === 'OverconstrainedError'
+            ? '没有检测到麦克风,无法录音'
+            : `录音启动失败:${e instanceof Error ? e.message : '未知错误'}`,
+      );
+      return;
+    }
+    if (gen !== recGenRef.current) {
+      // 等待授权期间用户已点了取消:关掉刚拿到的麦克风直接退出
+      stream.getTracks().forEach(t => t.stop());
+      return;
+    }
+    recStreamRef.current = stream;
+    recChunksRef.current = [];
+    recDiscardRef.current = false;
+    const pick = pickRecorderMime();
+    let rec: MediaRecorder;
+    try {
+      rec = pick
+        ? new MediaRecorder(stream, { mimeType: pick.mime })
+        : new MediaRecorder(stream);
+    } catch {
+      stream.getTracks().forEach(t => t.stop());
+      recStreamRef.current = null;
+      setRecState('idle');
+      window.alert('当前浏览器不支持录音,请改用「音频」上传');
+      return;
+    }
+    recMimeRef.current = rec.mimeType || pick?.mime || '';
+    recExtRef.current = extFromMime(recMimeRef.current);
+    recRecorderRef.current = rec;
+    rec.ondataavailable = e => {
+      if (e.data && e.data.size > 0) recChunksRef.current.push(e.data);
+    };
+    rec.onstop = () => void finishRecording();
+    rec.onerror = () => {
+      recDiscardRef.current = true;
+      try {
+        rec.stop();
+      } catch {
+        /* ignore */
+      }
+    };
+    try {
+      rec.start(250);
+    } catch (e) {
+      // start() 同步抛异常(如麦克风轨已结束)若不接住,界面会永久卡在"等待授权"
+      recRecorderRef.current = null;
+      stream.getTracks().forEach(t => t.stop());
+      recStreamRef.current = null;
+      setRecState('idle');
+      window.alert(`录音启动失败:${e instanceof Error ? e.message : '未知错误'}`);
+      return;
+    }
+    setRecSeconds(0);
+    setRecState('recording');
+    const startedAt = Date.now();
+    recTimerRef.current = window.setInterval(() => {
+      setRecSeconds(
+        Math.min(MAX_RECORD_SECONDS, Math.floor((Date.now() - startedAt) / 1000)),
+      );
+    }, 500);
+    recAutoStopRef.current = window.setTimeout(
+      () => stopRecording(false),
+      MAX_RECORD_SECONDS * 1000,
+    );
+  };
 
   const toggle = useCallback((id: string) => {
     setItems(prev => prev.map(it => (it.id === id ? { ...it, done: !it.done } : it)));
@@ -791,15 +1021,6 @@ export default function MemoCard({ studentId }: { studentId: string }) {
     );
   }, [studentId]);
 
-  // 待上传附件按类型分别计数,显示在工具按钮 icon 角标上
-  const countOf = (kind: AttachmentKind) =>
-    pendingAttachments.filter(a => a.kind === kind).length;
-  const videoCount = countOf('video');
-  const audioCount = countOf('audio');
-  // 文档与其他文件共用一个入口,角标合并计数
-  const fileCount = countOf('doc') + countOf('file');
-  const attachmentFull = pendingAttachments.length >= MAX_ATTACHMENTS;
-
   // 只展示当前学生的备忘(含未认领的旧数据);items 本身保持全量,回写要靠它合并
   const sorted = useMemo(
     () =>
@@ -847,20 +1068,32 @@ export default function MemoCard({ studentId }: { studentId: string }) {
         className="memo-form"
         onSubmit={e => {
           e.preventDefault();
-          addItem();
+          flushComposer();
         }}
       >
-        {/* 输入区:无边框灰底整块,右下角放字数 */}
+        {/* 输入区:无边框灰底整块,右下角放字数;失焦即自动保存 */}
         <div className="memo-composer">
           <textarea
             className="memo-input"
             rows={2}
             value={input}
             onChange={e => setInput(e.target.value)}
+            onFocus={() => {
+              // 清掉可能残留的跳过标记,别误吞这一次自动保存
+              skipBlurFlushRef.current = false;
+            }}
+            onBlur={() => {
+              // 点输入框以外即自动保存;点时间选择器的那次除外(确认时合并保存)
+              if (skipBlurFlushRef.current) {
+                skipBlurFlushRef.current = false;
+                return;
+              }
+              flushComposer();
+            }}
             onKeyDown={e => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                addItem();
+                flushComposer();
               }
             }}
             placeholder="添加一条备忘,例如:记得带作业本"
@@ -871,145 +1104,132 @@ export default function MemoCard({ studentId }: { studentId: string }) {
           </span>
         </div>
 
-        {pendingImages.length > 0 && (
-          <div className="memo-pending-images">
-            {pendingImages.map((src, idx) => (
-              <div className="memo-pending-image" key={idx}>
-                <img src={src} alt={`附件 ${idx + 1}`} />
-                <button
-                  type="button"
-                  className="memo-pending-image-remove"
-                  onClick={() => removePendingImage(idx)}
-                  aria-label="移除该图片"
-                  title="移除"
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {pendingAttachments.length > 0 && (
-          <ul className="memo-pending-attachments">
-            {pendingAttachments.map(att => (
-              <li className="memo-pending-attachment" key={att.id}>
-                <span className={`memo-att-icon memo-att-icon-${att.kind}`}>
-                  <SvgIcon name={KIND_ICONS[att.kind]} size={14} />
-                </span>
-                <span className="memo-att-info">
-                  <span className="memo-att-name" title={att.name}>
-                    {att.name}
-                  </span>
-                  <span className="memo-att-meta">
-                    {fileExtension(att.name) || KIND_LABELS[att.kind]}
-                    {' · '}
-                    {humanFileSize(att.size)}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  className="memo-pending-image-remove"
-                  onClick={() => removePendingAttachment(att.id)}
-                  aria-label="移除该附件"
-                  title="移除"
-                >
-                  ×
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-
-        {/* 工具条:左侧 icon 在上文字在下的竖排按钮,右侧时间 + 主按钮 */}
+        {/* 工具条:左侧 icon 在上文字在下的竖排按钮,右侧时间;
+            录音期间左侧整组按钮换成录音状态条,避免录音中再触发其他上传 */}
         <div className="memo-toolbar">
-          <div className="memo-tool-group">
-            <button
-              type="button"
-              className="memo-tool"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={uploading || pendingImages.length >= MAX_IMAGES}
-              title="上传图片"
-            >
-              <span className="memo-tool-icon">
-                <SvgIcon name="picture" size={20} />
-                {pendingImages.length > 0 && (
-                  <em className="memo-tool-badge">{pendingImages.length}</em>
-                )}
+          {recState !== 'idle' ? (
+            <div className="memo-recbar" role="status">
+              <span
+                className={`memo-recbar-dot${recState === 'recording' ? ' memo-recbar-dot-on' : ''}`}
+                aria-hidden
+              />
+              <span className="memo-recbar-time">{fmtRecTime(recSeconds)}</span>
+              <span className="memo-recbar-hint">
+                {recState === 'requesting'
+                  ? '等待麦克风授权…'
+                  : recState === 'saving'
+                    ? '正在保存录音…'
+                    : `录音中 · 最长 ${MAX_RECORD_SECONDS / 60} 分钟`}
               </span>
-              <span className="memo-tool-text">
-                {uploading ? '处理中' : '图片'}
+              <span className="memo-recbar-actions">
+                <button
+                  type="button"
+                  className="memo-recbar-btn"
+                  onClick={() => stopRecording(true)}
+                  disabled={recState === 'saving'}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="memo-recbar-btn memo-recbar-btn-stop"
+                  onClick={() => stopRecording(false)}
+                  disabled={recState === 'saving'}
+                >
+                  停止
+                </button>
               </span>
-            </button>
-            <button
-              type="button"
-              className="memo-tool"
-              onClick={() => videoInputRef.current?.click()}
-              disabled={uploadingAttachment || attachmentFull}
-              title="上传视频"
-            >
-              <span className="memo-tool-icon">
-                <SvgIcon name="videoframe" size={20} />
-                {videoCount > 0 && (
-                  <em className="memo-tool-badge">{videoCount}</em>
-                )}
-              </span>
-              <span className="memo-tool-text">视频</span>
-            </button>
-            <button
-              type="button"
-              className="memo-tool"
-              onClick={() => audioInputRef.current?.click()}
-              disabled={uploadingAttachment || attachmentFull}
-              title="上传音频"
-            >
-              <span className="memo-tool-icon">
-                <SvgIcon name="audiowave" size={20} />
-                {audioCount > 0 && (
-                  <em className="memo-tool-badge">{audioCount}</em>
-                )}
-              </span>
-              <span className="memo-tool-text">音频</span>
-            </button>
-            {/* 文档与其他文件合并为一个入口,类型由 detectAttachmentKind 自动识别 */}
-            <button
-              type="button"
-              className="memo-tool"
-              onClick={() => anyFileInputRef.current?.click()}
-              disabled={uploadingAttachment || attachmentFull}
-              title="上传文件"
-            >
-              <span className="memo-tool-icon">
-                <SvgIcon name="paperclip" size={20} />
-                {fileCount > 0 && (
-                  <em className="memo-tool-badge">{fileCount}</em>
-                )}
-              </span>
-              <span className="memo-tool-text">文件</span>
-            </button>
-          </div>
+            </div>
+          ) : (
+            <div className="memo-tool-group">
+              <button
+                type="button"
+                className="memo-tool"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploading}
+                title="上传图片"
+              >
+                <span className="memo-tool-icon">
+                  <SvgIcon name="picture" size={20} />
+                </span>
+                <span className="memo-tool-text">
+                  {uploading ? '处理中' : '图片'}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="memo-tool"
+                onClick={() => videoInputRef.current?.click()}
+                disabled={uploadingAttachment}
+                title="上传视频"
+              >
+                <span className="memo-tool-icon">
+                  <SvgIcon name="videoframe" size={20} />
+                </span>
+                <span className="memo-tool-text">视频</span>
+              </button>
+              <button
+                type="button"
+                className="memo-tool"
+                onClick={() => audioInputRef.current?.click()}
+                disabled={uploadingAttachment}
+                title="上传音频"
+              >
+                <span className="memo-tool-icon">
+                  <SvgIcon name="audiowave" size={20} />
+                </span>
+                <span className="memo-tool-text">音频</span>
+              </button>
+              {/* 在线录音:仅安全上下文(https / localhost)渲染,http 直连时浏览器本来就禁麦 */}
+              {recSupported && (
+                <button
+                  type="button"
+                  className="memo-tool"
+                  onClick={() => void startRecording()}
+                  disabled={uploadingAttachment}
+                  title="在线录音"
+                >
+                  <span className="memo-tool-icon">
+                    <SvgIcon name="mic" size={20} />
+                  </span>
+                  <span className="memo-tool-text">录音</span>
+                </button>
+              )}
+              {/* 文档与其他文件合并为一个入口,类型由 detectAttachmentKind 自动识别 */}
+              <button
+                type="button"
+                className="memo-tool"
+                onClick={() => anyFileInputRef.current?.click()}
+                disabled={uploadingAttachment}
+                title="上传文件"
+              >
+                <span className="memo-tool-icon">
+                  <SvgIcon name="paperclip" size={20} />
+                </span>
+                <span className="memo-tool-text">文件</span>
+              </button>
+            </div>
+          )}
 
           <div className="memo-toolbar-right">
             <span className="memo-toolbar-divider" />
-            <DateTimePicker
-              value={remindInput}
-              onChange={setRemindInput}
-              placeholder="时间"
-              tone="joy"
-              icon="alarm"
-              iconSize={18}
-            />
-            <button
-              className="memo-add-btn"
-              type="submit"
-              disabled={
-                !input.trim() &&
-                pendingImages.length === 0 &&
-                pendingAttachments.length === 0
-              }
+            {/* pointerdown 先于 textarea 失焦:标记跳过这次 blur 自动保存,
+                选择器确认时由 handleRemindChange 把文字+提醒合并成一条备忘 */}
+            <span
+              className="memo-toolbar-remind"
+              onPointerDownCapture={() => {
+                skipBlurFlushRef.current = true;
+              }}
             >
-              添加
-            </button>
+              <DateTimePicker
+                value={remindInput}
+                onChange={handleRemindChange}
+                placeholder="时间"
+                tone="joy"
+                icon="alarm"
+                iconSize={18}
+              />
+            </span>
           </div>
         </div>
 

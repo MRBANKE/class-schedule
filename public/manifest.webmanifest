@@ -11,7 +11,7 @@
   "lang": "zh-CN",
   "icons": [
     {
-      "src": "/entrance-icon.png",
+      "src": "./entrance-icon.png",
       "sizes": "any",
       "type": "image/png",
       "purpose": "any"

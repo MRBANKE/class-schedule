@@ -14,9 +14,9 @@ import {
   attachmentUrl,
   fetchAttachmentBlob,
   fetchAttachmentKeys,
-  removeAttachment,
   uploadAttachment,
 } from '../api/client';
+import { withMount } from '../api/mount';
 
 /** 附件的直链,可直接用于 img/video/audio 的 src 或下载 */
 export const urlForKey = (key: string): string => attachmentUrl(key);
@@ -34,14 +34,6 @@ export const putBlob = async (key: string, blob: Blob): Promise<void> => {
 export const getBlob = (key: string): Promise<Blob | null> =>
   fetchAttachmentBlob(key);
 
-export const deleteBlob = async (key: string): Promise<void> => {
-  try {
-    await removeAttachment(key);
-  } catch {
-    // 附件本来就不存在时不必打扰用户,下一次 pruneOrphans 还会再清一遍
-  }
-};
-
 export const listKeys = async (): Promise<string[]> => {
   try {
     return await fetchAttachmentKeys();
@@ -55,11 +47,11 @@ export const listKeys = async (): Promise<string[]> => {
  *
  * 判定交给服务端做,而不是在浏览器里比对:数据现在是多设备共享的,
  * 本机的备忘列表可能还没轮询到最新,由它决定"哪些是孤儿"会删掉别的设备刚加的附件。
- * usedKeys 只作为额外的保护名单传过去(本机还没提交的待上传附件)。
+ * usedKeys 只作为额外的保护名单传过去(本机当前备忘还在用的附件)。
  */
 export const pruneOrphans = async (usedKeys: Set<string>): Promise<number> => {
   try {
-    const res = await fetch('/api/attachments/prune', {
+    const res = await fetch(withMount('/api/attachments/prune'), {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
@@ -85,7 +77,7 @@ export const estimateQuota = async (): Promise<{
   quota: number;
 } | null> => {
   try {
-    const res = await fetch('/api/usage', { credentials: 'same-origin' });
+    const res = await fetch(withMount('/api/usage'), { credentials: 'same-origin' });
     if (!res.ok) return null;
     const data = (await res.json()) as { attachments?: number };
     if (typeof data.attachments !== 'number') return null;

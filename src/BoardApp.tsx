@@ -13,6 +13,7 @@ import { getDisplayDay, weekendOptionsOf } from './data/schedule';
 import { offsetLabel } from './utils/dayOffset';
 import { getCurrentPeriodIndex } from './utils/timeSlot';
 import { MEMO_UPDATED_EVENT, getMemosRaw } from './api/client';
+import { withMount } from './api/mount';
 import { belongsToStudent } from './utils/memoOwnership';
 import './BoardApp.css';
 
@@ -205,7 +206,7 @@ export default function BoardApp() {
     // 首次加载时服务端已按 ?id= 写好,这里只负责配置改名后跟上
     const meta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
     if (meta) meta.setAttribute('content', pageTitle);
-    const pwaIcon = logoImage || '/avatars/avatar-01.jpg';
+    const pwaIcon = withMount(logoImage || '/avatars/avatar-01.jpg');
     const setLink = (rel: string, href: string) => {
       let el = document.querySelector(
         `link[rel="${rel}"]`,
@@ -308,7 +309,7 @@ export default function BoardApp() {
         <div className="board-title">
           <span className="board-logo">
             {logoImage ? (
-              <img src={logoImage} alt="" />
+              <img src={withMount(logoImage)} alt="" />
             ) : (
               <SvgIcon name={logoIcon} size={40} />
             )}

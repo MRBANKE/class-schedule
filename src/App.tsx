@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { withMount } from './api/mount';
+import { clearLastStudentId } from './studentMemory';
 import BottomNav from './components/BottomNav';
 
 type TabKey = 'today' | 'memo' | 'schedule';
@@ -58,7 +60,7 @@ function App() {
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    const pwaIcon = logoImage || '/avatars/avatar-01.jpg';
+    const pwaIcon = withMount(logoImage || '/avatars/avatar-01.jpg');
 
     const setMeta = (name: string, content: string) => {
       let el = document.querySelector(`meta[name="${name}"]`);
@@ -309,27 +311,40 @@ function App() {
         <div className="app-title">
           <span className="app-title-icon">
             {logoImage ? (
-              <img src={logoImage} alt="" className="app-title-logo-img" />
+              <img src={withMount(logoImage)} alt="" className="app-title-logo-img" />
             ) : (
               <SvgIcon name={logoIcon} size={26} />
             )}
           </span>
           <div className="app-title-text">
             <h1>{title}</h1>
-            <button
-              type="button"
-              className="app-title-id"
-              title={`学生 ID:${activeStudent.id}(点击复制)`}
-              onClick={() => {
-                if (typeof navigator === 'undefined') return;
-                navigator.clipboard?.writeText(activeStudent.id).catch(() => {
-                  /* 忽略复制失败,不打扰用户 */
-                });
-              }}
-            >
-              <span className="app-title-id-key">ID</span>
-              <span className="app-title-id-value">{activeStudent.id}</span>
-            </button>
+            <div className="app-title-actions">
+              <button
+                type="button"
+                className="app-title-id"
+                title={`学生 ID:${activeStudent.id}(点击复制)`}
+                onClick={() => {
+                  if (typeof navigator === 'undefined') return;
+                  navigator.clipboard?.writeText(activeStudent.id).catch(() => {
+                    /* 忽略复制失败,不打扰用户 */
+                  });
+                }}
+              >
+                <span className="app-title-id-key">ID</span>
+                <span className="app-title-id-value">{activeStudent.id}</span>
+              </button>
+              <button
+                type="button"
+                className="app-title-switch"
+                title="清除本机常驻的学生,回到 ID 输入页;分享链接和看板不受影响"
+                onClick={() => {
+                  clearLastStudentId();
+                  window.location.href = withMount('/');
+                }}
+              >
+                切换
+              </button>
+            </div>
           </div>
         </div>
         <div className={`app-status app-status-${headerStatus.tone}`}>

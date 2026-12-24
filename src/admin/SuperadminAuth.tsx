@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { SvgIcon } from '../icons';
 import { hasCredentials, login, setupCredentials } from './authStorage';
+import { stripMount, withMount } from '../api/mount';
 import './superadmin-auth.css';
 
 const TITLE = '课程表 · 家校助手';
@@ -76,11 +77,11 @@ export default function SuperadminAuth({ onAuthed }: Props) {
         }
         // 强制切到超管路径,登录后自动进入 AdminApp
         if (typeof window !== 'undefined') {
-          if (!/^\/superadmin(?:\/.*)?$/.test(window.location.pathname)) {
+          if (!/^\/superadmin(?:\/.*)?$/.test(stripMount(window.location.pathname))) {
             window.history.replaceState(
               null,
               '',
-              `/superadmin${window.location.search}`,
+              withMount(`/superadmin${window.location.search}`),
             );
             // replaceState 不会触发 popstate,手动派发让 Root 重算 mode
             window.dispatchEvent(new PopStateEvent('popstate'));
@@ -119,7 +120,7 @@ export default function SuperadminAuth({ onAuthed }: Props) {
       <form className="sa-card" onSubmit={handleSubmit}>
         <div className="sa-ribbon" aria-hidden />
         <div className="sa-icon">
-          <img src={ICON} alt="课程表" />
+          <img src={withMount(ICON)} alt="课程表" />
         </div>
         <div className="sa-title">
           <h1>{isSetup ? '首次配置 · 超管' : '超管登录'}</h1>

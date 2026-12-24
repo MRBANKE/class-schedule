@@ -308,6 +308,38 @@
   transform: scale(0.96);
 }
 
+.app-title-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+/* 与 ID 芯片同排的小按钮:清掉本机常驻学生,回输入页 */
+.app-title-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(100, 116, 139, 0.35);
+  background: transparent;
+  color: #64748b;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  cursor: pointer;
+  font-family: inherit;
+  line-height: 1.4;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.app-title-switch:hover {
+  background: rgba(100, 116, 139, 0.12);
+  color: #475569;
+  border-color: rgba(71, 85, 105, 0.5);
+}
+
 .app-title-id-key {
   padding: 1.5px 7px;
   border-radius: 999px;
@@ -665,24 +697,93 @@
   cursor: not-allowed;
 }
 
-/* icon 右上角数量角标 */
-.memo-tool-badge {
-  position: absolute;
-  top: -5px;
-  right: -8px;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 4px;
+/* ---- 录音状态条:录音期间替换工具按钮组 ---- */
+.memo-recbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 7px 12px;
   box-sizing: border-box;
-  border-radius: 999px;
-  background: var(--joy);
-  color: #fff;
-  font-size: 10px;
-  font-style: normal;
+  border-radius: 12px;
+  background: var(--rose-soft);
+}
+
+.memo-recbar-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #d9a7b4;
+  flex-shrink: 0;
+}
+
+.memo-recbar-dot-on {
+  background: var(--rose);
+  animation: memo-rec-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes memo-rec-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.8);
+  }
+}
+
+.memo-recbar-time {
+  font-size: 15px;
   font-weight: 700;
-  line-height: 15px;
-  text-align: center;
+  color: var(--rose);
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.memo-recbar-hint {
+  font-size: 12px;
+  color: #a95f74;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.memo-recbar-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.memo-recbar-btn {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+
+.memo-recbar-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.memo-recbar-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.memo-recbar-btn-stop {
+  background: var(--rose);
+  color: #fff;
 }
 
 .memo-toolbar-right {
@@ -697,38 +798,13 @@
   background: #e3e7ee;
 }
 
-.memo-add-btn {
+/* 时间选择器的包裹层:只用于挂 pointerdown 标记,不参与布局变化 */
+.memo-toolbar-remind {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  padding: 8px 22px;
-  border: none;
-  background: var(--joy);
-  color: #fff;
-  border-radius: 999px;
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: 1px;
-  font-family: inherit;
-  transition: transform 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
 }
 
-.memo-add-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 8px 18px -10px rgba(255, 107, 157, 0.55);
-}
-
-.memo-add-btn:active:not(:disabled) {
-  transform: translateY(0) scale(0.97);
-}
-
-.memo-add-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-/* ---- 备忘内的时间选择器:去掉硬描边,改胶囊,与工具按钮 / 添加按钮同一套语言 ---- */
+/* ---- 备忘内的时间选择器:去掉硬描边,改胶囊,与工具按钮同一套语言 ---- */
 .memo-toolbar-right .tp-trigger,
 .memo-time-edit .tp-trigger {
   gap: 4px;
@@ -776,75 +852,7 @@
   color: inherit;
 }
 
-.memo-pending-images {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 6px 0 2px;
-}
-
-.memo-pending-image {
-  position: relative;
-  width: 74px;
-  height: 74px;
-  border-radius: 12px;
-  overflow: hidden;
-  box-shadow: 0 4px 12px -8px rgba(15, 23, 42, 0.3);
-}
-
-.memo-pending-image img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.memo-pending-image-remove {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 20px;
-  height: 20px;
-  border-radius: 999px;
-  border: none;
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  transition: background 0.18s ease;
-}
-
-.memo-pending-image-remove:hover {
-  background: rgba(0, 0, 0, 0.75);
-}
-
 /* ===== 附件(视频 / 文档) ===== */
-.memo-pending-attachments {
-  list-style: none;
-  margin: 6px 0 2px;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.memo-pending-attachment {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 32px 8px 10px;
-  background: rgba(76, 110, 245, 0.06);
-  border: 1px solid rgba(76, 110, 245, 0.18);
-  border-radius: 10px;
-  min-width: 0;
-}
-
 .memo-att-icon {
   display: inline-flex;
   align-items: center;
@@ -883,12 +891,6 @@
   font-size: 11px;
   color: var(--text-muted);
   letter-spacing: 0.2px;
-}
-
-.memo-pending-attachment > .memo-pending-image-remove {
-  top: 50%;
-  right: 6px;
-  transform: translateY(-50%);
 }
 
 /* 已保存备忘条目内的附件列表 */
@@ -1551,13 +1553,6 @@
   color: var(--primary);
   flex-shrink: 0;
   margin-left: auto;
-}
-
-.memo-item-attachment > .memo-pending-image-remove {
-  position: absolute;
-  top: 8px;
-  right: 4px;
-  transform: none;
 }
 
 /* 九宫格布局:1-3 张 3 列一行,4 张 2×2,5-6 张 3×2,7-9 张 3×3。
@@ -2401,11 +2396,7 @@
     padding: 10px 12px 24px;
     font-size: 13px;
   }
-  .memo-add-btn {
-    padding: 7px 18px;
-    font-size: 13px;
-  }
-  /* 手机端:四个上传按钮 + 时间 + 添加 同处一行(合并文档/文件后空间够了),
+  /* 手机端:上传按钮组 + 时间 同处一行(合并文档/文件后空间够了),
      按钮略缩小并收紧右侧间距来腾出宽度 */
   .memo-toolbar {
     gap: 6px;
@@ -2425,10 +2416,6 @@
   }
   .memo-toolbar-divider {
     display: none;
-  }
-  .memo-add-btn {
-    padding: 7px 16px;
-    letter-spacing: 0.5px;
   }
   .memo-toggle {
     font-size: 14px;
